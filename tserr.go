@@ -1,6 +1,8 @@
-// Copyright (c) 2023-2026 thorsphere.
-// All Rights Reserved. Use is governed by the Functional Source License v1.1
-// (FSL-1.1-ALv2) that can be found in the LICENSE file.
+// Required Notice: Copyright (c) 2023-2026 thorsphere (https://thorsphere.com)
+//
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// Use is governed by the PolyForm Noncommercial License 1.0.0 that can be
+// found in the LICENSE.md file. Any use not permitted by the license requires a separate license.
 
 // Package tserr provides a small, opinionated toolkit for structured error
 // messages in JSON format, with an HTTP-status-code-aligned code.
@@ -25,8 +27,11 @@
 // Otherwise the template is formatted and wrapped as JSON.
 package tserr
 
-// Import standard library packages
-import "fmt" // fmt
+// Import packages
+import (
+	"encoding/json" // Import the json package to encode error messages.
+	"fmt"           // Import the fmt package to format and wrap errors.
+)
 
 // Struct errmsg contains content of the error message.
 //   - Id: consecutively numbered error id as integer; JSON element "id"
@@ -44,28 +49,44 @@ type errwrap struct {
 	E errmsg `json:"error"` // root element
 }
 
-// errformat holds the JSON format of the error message with id, code and
-// message as verb.
-var (
-	errformat string = "{" +
-		"\"error\":{" +
-		"\"id\":%d," +
-		"\"code\":%d," +
-		"\"message\":\"%w\"" +
-		"}" +
-		"}"
-)
+// jsonError holds the JSON representation and the underlying formatted error.
+type jsonError struct {
+	text string // The serialized JSON envelope returned to callers.
+	err  error  // The formatted error, including any causes wrapped with %w.
+}
+
+// Error returns the serialized JSON envelope.
+func (e *jsonError) Error() string {
+	// Return the encoded envelope without reformatting it.
+	return e.text
+}
+
+// Unwrap returns the formatted error underlying the JSON envelope.
+func (e *jsonError) Unwrap() error {
+	// Preserve access to the formatted message and its wrapped causes.
+	return e.err
+}
 
 // errorf returns the JSON formatted error based on the provided pointer to
 // the error message provided as struct errmsg. The error message may contain
 // verbs. The contents of the verbs is provided by optional additional arguments.
 func errorf(e *errmsg, a ...any) error {
-	// If the pointer to struct errmsg is nil, then return nilPtr error
+	// If no message was supplied, use the nil pointer definition directly.
 	if e == nil {
-		// Note: does not call Nilptr(), because NilPtr() calls errorf,
-		// in worst case ending up in an infinite loop calling NilPtr().
-		return fmt.Errorf(errformat, nilPtr.Id, nilPtr.C, nilPtr.M)
+		// Use nilPtr without calling NilPtr, which delegates to errorf.
+		e = &nilPtr
+		// Ignore arguments intended for the missing message definition.
+		a = nil
 	}
-	// Return error in JSON format with id, code and error message.
-	return fmt.Errorf(errformat, e.Id, e.C, fmt.Errorf(e.M, a...))
+	// Format the message and retain the causes supplied through %w.
+	err := fmt.Errorf(e.M, a...)
+	// Encode the envelope so quotes and control characters are escaped as JSON.
+	data, marshalErr := json.Marshal(errwrap{E: errmsg{Id: e.Id, C: e.C, M: err.Error()}})
+	// Defend against encoding failures if the envelope gains unsupported fields.
+	if marshalErr != nil {
+		// Keep the original ID, code, and error chain even if encoding fails.
+		return &jsonError{text: fmt.Sprintf(`{"error":{"id":%d,"code":%d,"message":"could not encode error message"}}`, e.Id, e.C), err: err}
+	}
+	// Return the encoded envelope with the original formatted error attached.
+	return &jsonError{text: string(data), err: err}
 }
